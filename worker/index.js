@@ -1,3 +1,5 @@
+import { handleManagement, managementRoute } from "./management.js";
+import { managementPermissions } from "./management-data.js";
 import { assistantInput, guestDemoReply, hotelDemoTopic, hotelDemoReply } from "./demo-assistant.js";
 
 const STYLES = "__HOTELX_STYLES__";
@@ -286,7 +288,7 @@ export { VERIFICATIONS as demoVerificationFixtures };
 
 const PLATFORM_CONTEXTS = [
   { id: "personal", label: "Личный", subtitle: "Гость", role: "GUEST", home: "/app/explore" },
-  { id: "business", label: "Aspan City Hotel", subtitle: "Владелец", role: "HOTEL_OWNER", hotelId: "aspan-city", permissions: ["ALL"], home: "/hotel/dashboard" },
+  { id: "business", label: "Aspan City Hotel", subtitle: "Владелец", role: "HOTEL_OWNER", hotelId: "aspan-city", managementPermissions: managementPermissions("OWNER"), permissions: ["ALL"], home: "/hotel/dashboard" },
   { id: "platform", label: "HotelX Platform", subtitle: "Суперадмин", role: "SUPER_ADMIN", home: "/admin/dashboard" }
 ];
 
@@ -296,7 +298,7 @@ function json(data, status = 200, extraHeaders = {}) {
 
 function safeUser(request, url, env) {
   const siteUserId = request.headers.get("oai-authenticated-user-id");
-  const previewUserId = ["localhost", "127.0.0.1"].includes(url.hostname) ? request.headers.get("x-hotelx-preview-user") : null;
+  const previewUserId = env?.HOTELX_LOCAL_PREVIEW === "1" && ["localhost", "127.0.0.1"].includes(url.hostname) ? request.headers.get("x-hotelx-preview-user") : null;
   const userId = siteUserId || previewUserId;
   if (!userId) return null;
   const encodedName = request.headers.get("oai-authenticated-user-full-name");
@@ -329,28 +331,51 @@ async function hydrateActorAccess(actor, env) {
     ]);
   }
 
-  const [admin, membership, permissionRows] = await Promise.all([
+  if (actor.email !== "visitor@hotelx.demo") {
+    await env.DB.batch([
+      env.DB.prepare("INSERT OR IGNORE INTO hotel_memberships (user_id,hotel_id,role,status) SELECT ?,i.hotel_id,i.role,'ACTIVE' FROM management_invitations i JOIN hotels h ON h.id=i.hotel_id WHERE i.email=? COLLATE NOCASE AND h.verification_status='VERIFIED'").bind(actor.id, actor.email),
+      env.DB.prepare("DELETE FROM management_invitations WHERE email=? COLLATE NOCASE AND EXISTS (SELECT 1 FROM hotel_memberships WHERE hotel_id=management_invitations.hotel_id AND user_id=? AND status='ACTIVE')").bind(actor.email, actor.id)
+    ]);
+  }
+  const [admin, membershipRows, permissionRows] = await Promise.all([
     env.DB.prepare("SELECT 1 AS allowed FROM platform_admins WHERE user_id = ?").bind(actor.id).first(),
-    env.DB.prepare("SELECT hm.hotel_id, hm.role, hm.status, h.name, h.verification_status FROM hotel_memberships hm JOIN hotels h ON h.id = hm.hotel_id WHERE hm.user_id = ? AND hm.status = 'ACTIVE' AND h.verification_status = 'VERIFIED' ORDER BY hm.created_at ASC LIMIT 1").bind(actor.id).first(),
-    env.DB.prepare("SELECT permission FROM membership_permissions WHERE user_id = ? AND hotel_id = (SELECT hm.hotel_id FROM hotel_memberships hm JOIN hotels h ON h.id = hm.hotel_id WHERE hm.user_id = ? AND hm.status = 'ACTIVE' AND h.verification_status = 'VERIFIED' ORDER BY hm.created_at ASC LIMIT 1) AND allowed = 1").bind(actor.id, actor.id).all()
+    env.DB.prepare("SELECT hm.hotel_id, hm.role, h.name FROM hotel_memberships hm JOIN hotels h ON h.id=hm.hotel_id WHERE hm.user_id=? AND hm.status='ACTIVE' AND h.verification_status='VERIFIED' ORDER BY hm.created_at, hm.hotel_id").bind(actor.id).all(),
+    env.DB.prepare("SELECT hotel_id,permission,allowed FROM membership_permissions WHERE user_id=?").bind(actor.id).all()
   ]);
 
   actor.contexts = [PLATFORM_CONTEXTS[0]];
-  if (membership) {
-    const defaults = ROLE_PERMISSIONS[membership.role] || [];
-    const custom = (permissionRows.results || []).map((row) => row.permission);
-    const permissions = [...new Set([...defaults, ...custom])];
-    actor.contexts.push({ id: "business", label: membership.name, subtitle: membership.role === "HOTEL_OWNER" ? "Владелец" : membership.role === "HOTEL_MANAGER" ? "Управляющий" : "Персонал", role: membership.role, hotelId: membership.hotel_id, permissions, home: membership.role === "HOTEL_STAFF" ? "/hotel/reservations" : "/hotel/dashboard" });
-  }
+  actor.hotels = (membershipRows.results || []).map(membership => {
+    const overrides = (permissionRows.results || []).filter(row => row.hotel_id === membership.hotel_id);
+    const defaults = ROLE_PERMISSIONS[membership.role] || (membership.role === "GENERAL_MANAGER" ? ROLE_PERMISSIONS.HOTEL_MANAGER : []);
+    const permissions = [...new Set([...defaults, ...overrides.filter(row => row.allowed && !row.permission.includes(".")).map(row => row.permission)])];
+    const management = managementPermissions(membership.role, overrides);
+    return { id: "business", label: membership.name, subtitle: membership.role, role: membership.role,
+      hotelId: membership.hotel_id, permissions, managementPermissions: management,
+      home: management.includes("dashboard.read") ? "/hotel/dashboard" : "/hotel/reservations" };
+  });
+  if (actor.hotels.length) actor.contexts.push(actor.hotels[0]);
   if (admin) actor.contexts.push(PLATFORM_CONTEXTS[2]);
   return actor;
 }
 
-function selectedContext(request, actor, required, permission) {
+function selectedContext(request, actor, required, permission, hotelId) {
   const selectedId = request.headers.get("x-hotelx-context") || "personal";
-  const context = actor.contexts.find((item) => item.id === selectedId);
+  let context = actor.contexts.find((item) => item.id === selectedId);
+  if (hotelId && context?.id === "business") {
+    context = (actor.hotels || [context]).find(item => item.hotelId === hotelId);
+    if (!context) return { error: apiError(404, "HOTEL_NOT_FOUND", "Отель не найден.") };
+  }
   if (!context) return { error: json({ error: "CONTEXT_NOT_ALLOWED", message: "Этот контекст не назначен пользователю." }, 403) };
   if (required && context.id !== required) return { error: json({ error: "PERMISSION_DENIED", message: "Недостаточно прав для этого действия." }, 403) };
+  const legacyManagementAccess = {
+    VIEW_ANALYTICS: "revenue.read", VIEW_PRICING: "revenue.read", EDIT_PRICING: "revenue.prices.update",
+    VIEW_REPORTS: "revenue.read", VIEW_DASHBOARD: "dashboard.read", VIEW_RESERVATIONS: "reservations.read",
+    EDIT_RESERVATIONS: "reservations.update", MANAGE_STAFF: "staff.manage", MANAGE_SETTINGS: "hotel.settings.manage"
+  }[permission];
+  if (legacyManagementAccess && context.id === "business" && context.managementPermissions &&
+      !context.managementPermissions.includes(legacyManagementAccess)) {
+    return { error: apiError(403, "PERMISSION_DENIED", "Доступ к этим данным не разрешён.") };
+  }
   if (permission && context.id === "business" && !context.permissions?.includes("ALL") && !context.permissions?.includes(permission)) return { error: json({ error: "PERMISSION_DENIED", message: "Для действия требуется разрешение " + permission + "." }, 403) };
   return { context };
 }
@@ -450,10 +475,16 @@ async function handleApi(request, url, env) {
   if (mutationError) return mutationError;
   actor = await hydrateActorAccess(actor, env);
   const path = url.pathname;
+  const management = managementRoute(path, request.method);
+  if (management) {
+    const auth = selectedContext(request, actor, "business", null, management.hotel);
+    if (auth.error) return auth.error;
+    return handleManagement(request, url, env, auth.context, actor, management);
+  }
 
   if (request.method === "GET" && path === "/api/me") {
     const verification = env?.DB ? await env.DB.prepare("SELECT id, status, hotel_name, review_note FROM verification_requests WHERE user_id = ? ORDER BY submitted_at DESC LIMIT 1").bind(actor.id).first() : null;
-    return json({ user: { id: actor.id, name: actor.name, email: actor.email }, contexts: actor.contexts, defaultContext: "personal", verification, privatePrototype: true });
+    return json({ user: { id: actor.id, name: actor.name, email: actor.email }, contexts: actor.contexts, hotels: actor.hotels || actor.contexts.filter(context => context.id === "business"), defaultContext: "personal", verification, privatePrototype: true, managementDemo: !env.DB });
   }
 
   if (request.method === "GET" && path === "/api/guest/hotels") {
@@ -485,6 +516,7 @@ async function handleApi(request, url, env) {
     const topic = hotelDemoTopic(input.prompt, input.history);
     const permission = { pricing: "VIEW_PRICING", forecast: "VIEW_ANALYTICS", metrics: "VIEW_DASHBOARD", help: "VIEW_DASHBOARD" }[topic];
     const topicAuth = selectedContext(request, actor, "business", permission); if (topicAuth.error) return topicAuth.error;
+    if (topic !== "help" && !auth.context.managementPermissions.includes("revenue.read")) return apiError(403, "PERMISSION_DENIED", "Доступ к этим данным не разрешён.");
     let price = 40000;
     if (topic === "pricing" && env?.DB) {
       const override = await env.DB.prepare("SELECT price FROM price_overrides WHERE hotel_id = ? AND room_type = 'Standard King' AND from_date = '2026-11-07' AND to_date = '2026-11-08'").bind(auth.context.hotelId).first();
@@ -656,19 +688,24 @@ async function handleApi(request, url, env) {
         dashboard.recommendation.applied = Boolean(override);
         if (override) dashboard.recommendation.appliedPrice = override.price;
       }
-      return json({ dashboard });
+      if (!auth.context.managementPermissions.includes("revenue.read")) {
+        delete dashboard.recommendation;
+        delete dashboard.revenueSeries;
+        for (const key of ["revenue","adr","revpar"]) delete dashboard.kpis[key];
+      }
+      return json({ dashboard, demo: true });
     }
-    if (section === "reservations") return json({ reservations: RESERVATIONS });
-    if (section === "rooms") return json({ rooms: ROOMS });
+    if (section === "reservations") return json({ reservations: RESERVATIONS, demo: true });
+    if (section === "rooms") return json({ rooms: ROOMS, demo: true });
     if (section === "pricing") {
       let standardPrice = 40000;
       if (env?.DB) {
         const override = await env.DB.prepare("SELECT price FROM price_overrides WHERE hotel_id = ? AND room_type = 'Standard King' AND from_date = '2026-11-07' AND to_date = '2026-11-08'").bind(auth.context.hotelId).first();
         if (override) standardPrice = override.price;
       }
-      return json({ roomTypes: demoPricing(standardPrice) });
+      return json({ roomTypes: demoPricing(standardPrice), demo: true });
     }
-    if (section === "forecast") return json({ forecast: DEMO_FORECAST });
+    if (section === "forecast") return json({ forecast: DEMO_FORECAST, demo: true });
     return json({ recommendations: [DASHBOARD.recommendation, { id: "min-stay", room: "Все категории", title: "Минимум 2 ночи", text: "Ограничение на субботу поможет сохранить номера для более доходных бронирований.", impact: 125000, demand: "MEDIUM" }] });
   }
 

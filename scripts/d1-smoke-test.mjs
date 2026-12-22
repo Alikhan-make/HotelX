@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { businessDate, shiftBusinessDate } from "../worker/management-data.js";
 import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../dist/server/index.js";
@@ -36,7 +38,8 @@ class TestBucket {
 const database = new DatabaseSync(":memory:");
 database.exec(await readFile(new URL("../drizzle/0000_hotelx_core.sql", import.meta.url), "utf8"));
 database.exec(await readFile(new URL("../drizzle/0001_nightly_room_inventory.sql", import.meta.url), "utf8"));
-const env = { DB: new TestD1(database), BUCKET: new TestBucket(), HOTELX_PLATFORM_OWNER_EMAIL: "owner@hotelx.demo" };
+database.exec(await readFile(new URL("../drizzle/0002_management.sql", import.meta.url), "utf8"));
+const env = { HOTELX_LOCAL_PREVIEW: "1", DB: new TestD1(database), BUCKET: new TestBucket(), HOTELX_PLATFORM_OWNER_EMAIL: "owner@hotelx.demo" };
 
 async function call(path, { method = "GET", context = "personal", body, userId = "owner-user", email = "owner@hotelx.demo", contentType } = {}) {
   const headers = new Headers({ "x-hotelx-preview-user": userId, "oai-authenticated-user-email": email, "x-hotelx-context": context });
@@ -115,4 +118,103 @@ const auditCount = database.prepare("SELECT count(*) AS count FROM audit_events"
 if (auditCount < 4) throw new Error("Audit trail is incomplete");
 
 console.log("PASS D1 persistence, RBAC, approval transaction, booking, pricing and audit");
+const today = businessDate();
+const previous = shiftBusinessDate(today, -1);
+const twoDaysAgo = shiftBusinessDate(today, -2);
+const managementBase = "/api/v1/hotels/aspan-city/";
+const manager = { userId: "management-manager", email: "new-manager@example.test", context: "business" };
+const ownerManagement = { context: "business" };
+const manage = (path, method = "GET", payload, user = ownerManagement) => call(managementBase + path, {
+  ...user, method, body: payload === undefined ? undefined : JSON.stringify(payload)
+});
+const invitation = await manage("members/invitations", "POST", { email: manager.email, role: "GENERAL_MANAGER" });
+assert.equal(invitation.status, 201);
+const managerContext = (await call("/api/me", manager)).payload.hotels[0];
+assert.equal(managerContext.role, "GENERAL_MANAGER");
+assert.equal(managerContext.hotelId, "aspan-city");
+assert.equal((await manage("members/" + manager.userId, "PATCH", { role: "OWNER" })).status, 400);
+assert.equal((await manage("members/owner-user", "PATCH", { status: "REVOKED" })).status, 400);
+assert.equal((await manage("settings", "GET", undefined, manager)).status, 403);
+assert.equal((await call("/api/v1/hotels/foreign-hotel/dashboard/summary", manager)).status, 404);
+assert.equal((await manage("dashboard/summary", "GET", undefined, ordinaryOptions)).status, 403);
+
+const emptySummary = (await manage("dashboard/summary")).payload;
+assert.equal(emptySummary.demo, false);
+assert.equal(emptySummary.current.roomRevenue, null);
+assert.equal(emptySummary.current.occupancy, null);
+const initialAlert = await manage("alerts/evaluate", "POST", {});
+assert.equal(initialAlert.payload.created, 1);
+assert.equal((await manage("alerts/evaluate", "POST", {})).payload.created, 0);
+const alerts = (await manage("alerts")).payload.alerts;
+assert.equal(alerts[0].type, "DATA_STALE");
+assert.equal((await manage("alerts/" + alerts[0].id, "PATCH", { status: "READ" })).status, 200);
+assert.equal((await manage("alerts/unread-count")).payload.unread, 0);
+
+const stock = await manage("settings/inventory", "POST", {
+  room: "standard", name: "Standard King", effectiveDate: twoDaysAgo, capacity: 5, unavailable: 1, base: 42000, minimum: 28000, maximum: 60000
+});
+assert.equal(stock.status, 200);
+const csv = [
+  "ref,room_type,guest_name,check_in,check_out,status,source,amount,tax,refund,payment_status,created_at",
+  ["HX-DATA-01", "standard", '"Guest, Test"', twoDaysAgo, today, "CHECKED_OUT", "Direct", 102003, 10000, 2000, "PAID", twoDaysAgo].join(","),
+  ["HX-DATA-02", "standard", "", twoDaysAgo, today, "CANCELED", "Booking.com", 50000, 0, 0, "REFUNDED", twoDaysAgo].join(",")
+].join("\n");
+const mapping = await manage("imports/reservations", "POST", { csv });
+assert.deepEqual(mapping.payload.missing, ["id"]);
+const preview = await manage("imports/reservations", "POST", { csv, mapping: { id: "ref" } });
+assert.equal(preview.status, 201);
+assert.equal(preview.payload.count, 2);
+const confirmation = { confirm: true, id: preview.payload.id, coverage: { from: twoDaysAgo, to: previous } };
+assert.equal((await manage("imports/reservations", "POST", confirmation)).payload.imported, 2);
+assert.equal((await manage("imports/reservations", "POST", confirmation)).payload.imported, 2);
+assert.equal((await manage("imports/reservations", "POST", { csv, mapping: { id: "ref" } })).payload.duplicates.length, 2);
+const reporting = "?from=" + twoDaysAgo + "&to=" + previous;
+assert.equal((await manage("settings/revenue", "POST", { date: twoDaysAgo, amount: 65000 })).status, 200);
+assert.equal((await manage("settings/revenue", "POST", { date: previous, amount: 66000 })).status, 200);
+const accurate = (await manage("dashboard/summary" + reporting)).payload.current;
+assert.equal(accurate.roomRevenue, 90003);
+assert.equal(accurate.totalRevenue, 131000);
+assert.equal(accurate.occupancy, 25);
+assert.equal(accurate.adr, 45001.5);
+assert.equal(accurate.revpar, 11250.375);
+assert.equal(accurate.cancellation, 50);
+assert.equal((await manage("revenue/forecasts?horizon=7")).payload.entries[0].occupancy, null);
+const table = (await manage("reservations" + reporting + "&status=CHECKED_OUT&q=Guest&size=1")).payload;
+assert.equal(table.total, 1);
+assert.equal(table.reservations[0].guest_name, "Guest, Test");
+assert.equal((await manage("reservations/HX-DATA-01")).payload.reservation.id, "HX-DATA-01");
+assert.equal((await manage("reservations/HX-DATA-01", "PATCH", { status: "CONFIRMED" })).status, 409);
+const roomRates = (await manage("revenue/calendar?room=standard&from=" + today + "&to=" + today)).payload.calendar;
+assert.equal(roomRates[0].current, 42000);
+const reviewPath = "revenue/recommendations/" + roomRates[0].id + "/review";
+assert.equal((await manage(reviewPath, "POST", { decision: "OVERRIDE", price: 100, reason: "Below floor" })).status, 400);
+assert.equal((await manage(reviewPath, "POST", { decision: "OVERRIDE", price: 44000, reason: "Internal rate test" })).payload.rate, 44000);
+assert.equal((await manage(reviewPath, "POST", { decision: "OVERRIDE", price: 44000, reason: "Internal rate test" })).payload.rate, 44000);
+
+const answer = await manage("ai/chat" + reporting, "POST", { question: "Show revenue", language: "en" }, manager);
+assert.equal(answer.status, 200);
+assert.equal(answer.payload.metrics.find(row => row.key === "roomRevenue").value, 90003);
+assert.equal(answer.payload.tokenUsage, 0);
+assert.equal((await manage("members/" + manager.userId, "PATCH", {
+  role: "GENERAL_MANAGER", permissions: ["dashboard.read","reservations.read","ai.use","alerts.read"]
+})).status, 200);
+assert.equal((await manage("ai/chat" + reporting, "POST", { question: "Show revenue" }, manager)).status, 403);
+assert.deepEqual((await manage("ai/conversations/" + answer.payload.conversation, "GET", undefined, manager)).payload.messages, []);
+assert.equal((await manage("dashboard/summary" + reporting, "GET", undefined, manager)).payload.current.roomRevenue, null);
+const redacted = (await manage("reservations" + reporting, "GET", undefined, manager)).payload.reservations[0];
+assert.equal("guest_name" in redacted, false);
+assert.equal("amount" in redacted, false);
+assert.equal((await manage("reservations" + reporting + "&q=Guest", "GET", undefined, manager)).payload.total, 0);
+assert.equal((await manage(reviewPath, "POST", { decision: "REJECT" }, manager)).status, 403);
+database.prepare("INSERT INTO hotels(id,name,verification_status) VALUES ('second-hotel','Second Hotel','VERIFIED')").run();
+database.prepare("INSERT INTO hotel_memberships(user_id,hotel_id,role) VALUES (?,'second-hotel','VIEWER')").run(manager.userId);
+const properties = (await call("/api/me", manager)).payload.hotels;
+assert.equal(properties.length, 2);
+const secondDashboard = await call("/api/v1/hotels/second-hotel/dashboard/summary" + reporting, manager);
+assert.equal(secondDashboard.status, 200);
+assert.equal(secondDashboard.payload.current.roomRevenue, null);
+assert.equal((await call("/api/v1/hotels/second-hotel/reservations/HX-DATA-01", manager)).status, 404);
+const managedAudits = database.prepare("SELECT count(*) AS count FROM audit_events WHERE action LIKE 'INTERNAL_RATE_%' OR action IN ('MEMBER_UPDATED','RESERVATIONS_IMPORTED','ALERT_STATUS_CHANGED')").get().count;
+assert.equal(managedAudits, 4);
+console.log("PASS hotel-level management API, invitations, CSV mapping, idempotency, KPI math, internal rate limits, alerts and Copilot permissions");
 database.close();

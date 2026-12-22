@@ -18,7 +18,7 @@ export default {
     headers.set("oai-authenticated-user-full-name", encodeURIComponent("Демо HotelX"));
     headers.set("oai-authenticated-user-full-name-encoding", "percent-encoded-utf-8");
     const allowedPosts = ["/api/guest/assistant", "/api/guest/ai-search", "/api/guest/compare", "/api/hotels/aspan-city/assistant"];
-    if (url.pathname.startsWith("/api/admin/") || url.pathname.startsWith("/api/verifications") || url.pathname === "/api/applications" || (!["GET", "HEAD"].includes(request.method) && !(request.method === "POST" && allowedPosts.includes(url.pathname)))) {
+    if (url.pathname.startsWith("/api/admin/") || url.pathname.startsWith("/api/verifications") || url.pathname === "/api/applications" || (!["GET", "HEAD"].includes(request.method) && !(request.method === "POST" && (allowedPosts.includes(url.pathname) || url.pathname === "/api/v1/hotels/aspan-city/ai/chat")))) {
       return Response.json({ error: "DEMO_READ_ONLY", message: "Это открытая демоверсия. Бронирования, цены, документы и настройки не сохраняются." }, { status: 403, headers: { "cache-control": "no-store" } });
     }
     if (url.pathname === "/api/demo/platform/verifications" && request.method === "GET") {

@@ -10,11 +10,17 @@ const [worker, styles, appSource, manifest, assistant, demoRoutes] = await Promi
   readFile(resolve(projectRoot, "worker/app.js"), "utf8"), readFile(resolve(projectRoot, ".openai/hosting.json"), "utf8"),
   readFile(resolve(projectRoot, "worker/demo-assistant.js"), "utf8"), readFile(resolve(projectRoot, "worker/demo-workspace.js"), "utf8")
 ]);
-const app = appSource + "\n" + demoRoutes.replace(/^export /gm, "");
+const bundleModule = source => source.replace(/^import [^\n]+ from "\.\/management-[^"]+";\n/gm, "").replace(/^export /gm, "");
+const management = await Promise.all(["management-data", "management-import", "management"].map(name =>
+  readFile(resolve(projectRoot, "worker", name + ".js"), "utf8")));
+const workspaceSource = await readFile(resolve(projectRoot, "worker/management-ui.js"), "utf8");
+const app = appSource.replace(/\ninit\(\);\s*$/, "\n") + "\n" + demoRoutes.replace(/^export /gm, "") + "\n" + workspaceSource + "\ninit();\n";
 const assetVersion = createHash("sha256").update(styles).update(app).digest("hex").slice(0, 12);
 const versionedWorker = worker.replaceAll("__HOTELX_ASSET_VERSION__", assetVersion);
 // Replacement callbacks preserve literal `$$`; replacement strings convert `$$` to `$`.
 const bundled = versionedWorker
+  .replace(/^import \{ handleManagement, managementRoute \} from "\.\/management\.js";\n/m, () => management.map(bundleModule).join("\n") + "\n")
+  .replace('import { managementPermissions } from "./management-data.js";', "")
   .replace('import { assistantInput, guestDemoReply, hotelDemoTopic, hotelDemoReply } from "./demo-assistant.js";', () => assistant.replace(/^export /gm, ""))
   .replace('"__HOTELX_STYLES__"', () => JSON.stringify(styles))
   .replace('"__HOTELX_APP_JS__"', () => JSON.stringify(app));

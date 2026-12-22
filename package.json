@@ -8,6 +8,10 @@
     "pretest": "npm run build",
     "test": "node scripts/smoke-test.mjs && node scripts/d1-smoke-test.mjs && node scripts/assistant-test.mjs && node scripts/subscription-test.mjs",
     "build:vercel": "node scripts/build-vercel.mjs",
-    "test:vercel": "npm run build:vercel && node scripts/vercel-test.mjs"
+    "test:vercel": "npm run build:vercel && node scripts/vercel-test.mjs",
+    "test:browser": "npm run build && node scripts/management-browser-test.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.66.0"
   }
 }

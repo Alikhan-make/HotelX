@@ -9,17 +9,19 @@ const workerPath = resolve(projectRoot, "dist/server/index.js");
 const manifestPath = resolve(projectRoot, "dist/.openai/hosting.json");
 const migrationRoot = resolve(projectRoot, "dist/.openai/drizzle");
 
-const [source, manifest, coreMigration, inventoryMigration, migrationJournal] = await Promise.all([
+const [source, manifest, coreMigration, inventoryMigration, managementMigration, migrationJournal] = await Promise.all([
   readFile(workerPath, "utf8"),
   readFile(manifestPath, "utf8"),
   readFile(resolve(migrationRoot, "0000_hotelx_core.sql"), "utf8"),
   readFile(resolve(migrationRoot, "0001_nightly_room_inventory.sql"), "utf8"),
+  readFile(resolve(migrationRoot, "0002_management.sql"), "utf8"),
   readFile(resolve(migrationRoot, "meta/_journal.json"), "utf8"),
 ]);
 JSON.parse(manifest);
 assert.match(coreMigration, /CREATE TABLE `users`/);
 assert.match(inventoryMigration, /CREATE TABLE `room_inventory`/);
-assert.equal(JSON.parse(migrationJournal).entries.length, 2);
+assert.match(managementMigration, /CREATE TABLE management_reservations/);
+assert.equal(JSON.parse(migrationJournal).entries.at(-1).tag, "0002_management");
 const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
 const workerModule = await import(moduleUrl);
 assert.equal(typeof workerModule.default?.fetch, "function", `${pathToFileURL(workerPath)} must export default.fetch`);

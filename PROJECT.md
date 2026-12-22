@@ -53,3 +53,15 @@ The local preview is served at `http://127.0.0.1:4173`. `npm test` builds first,
 `/plans`, the landing page and `/hotel/subscription` show Starter, Pro and Enterprise plans in KZT. Annual billing applies an illustrative 20% discount and displays the entire annual amount. Selection, switching and cancellation require confirmation and persist only in namespaced browser localStorage for the fixture hotel. Prices, quotas and plan benefits are conceptual; there is no payment, automatic renewal, server subscription, or entitlement enforcement. No private API routes or permissions change. The hotel navigation entry uses MANAGE_SETTINGS. `scripts/subscription-test.mjs` checks quotes, rendering, confirmation, cancellation, invalid persisted values and unavailable browser storage.
 
 The upper-right Profile button opens an account popover with “Подключить подписку”, linking to `/plans` from both guest and hotel views. The popover stays anchored at the top right for header buttons; the sidebar context switcher retains its bottom-left position. Selecting the plan link uses the existing router and closes the popover.
+
+## Owner & General Manager workspace
+
+The original Worker and Vercel adapter serve the same asset bundle. The management API is a separate `/api/v1/hotels/:hotelId` route family. Role and hotel checks use server-verified active memberships for each request. Existing hotel, guest and platform APIs remain available. The old management fixtures stay out of the new private operational tables. Legacy views accessible from the demonstration are labelled as demonstrations.
+
+- `worker/management-data.js` owns reporting windows, metric formulas, role policy and the deterministic weekday forecast.
+- `worker/management.js` owns API authorization, data access, rate review, Copilot tool output, alerts and audit records.
+- `worker/management-import.js` validates bounded CSV previews and column mapping. Confirmed imports use hotel-scoped external IDs and an atomic D1 batch.
+- `drizzle/0002_management.sql` adds management inventory revisions, imports, reservations, alert state, rate decisions, membership invitations and conversation history. It does not modify existing records.
+- `worker/management-ui.js` owns the management routes and the Russian, Kazakh and English assets. Some retained legacy screens and raw service errors remain in Russian.
+
+See [README.md](README.md) for operation, integration boundaries and the public release rollback.

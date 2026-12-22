@@ -286,6 +286,8 @@ function handleLoadError(error) {
 }
 
 async function hydrateRoute() {
+  if (hxManagementPath(state.path)) return hxHydrate();
+  if (state.path.startsWith("/hotel/") && hxProperty()?.hotelId !== "aspan-city") { state.loading = false; render(); return; }
   state.loading = true;
   state.error = null;
   render();
@@ -635,7 +637,7 @@ function renderProfile() {
 }
 
 function renderLogin(viewClass = '') {
-  return '<div class="auth-page' + viewClass + '"><section class="auth-panel">' + brand() + '<div class="auth-form"><p class="eyebrow">С возвращением</p><h1>Войдите в HotelX</h1><p class="muted" style="line-height:1.6">Безопасная идентификация выполняется через ваш аккаунт ChatGPT. Пароли не хранятся в приложении.</p><a class="btn btn-primary" style="width:100%;margin-top:20px" href="/signin-with-chatgpt?return_to=/app/explore" target="_top">Продолжить с ChatGPT ' + icon('arrow') + '</a><button class="btn" style="width:100%;margin-top:10px" data-route="/">Вернуться на главную</button><div class="ai-card" style="margin-top:22px"><div class="row"><span style="color:var(--ai)">' + icon('shield') + '</span><div><strong>Роли проверяются на сервере</strong><div class="text-xs muted" style="margin-top:3px">Frontend не может выдать права владельца или администратора.</div></div></div></div></div></section><aside class="auth-aside"><div class="auth-quote"><p class="eyebrow" style="color:#c9d2ff">HOTELX PLATFORM</p><h2>Один аккаунт. Личные и бизнес-контексты.</h2><p style="color:rgba(255,255,255,.72);line-height:1.7">После подтверждения отеля вы сможете переходить между поиском поездок и управлением бизнесом без подмены роли.</p></div></aside></div>';
+  return '<div class="auth-page' + viewClass + '"><section class="auth-panel">' + brand() + '<div class="auth-form"><p class="eyebrow">С возвращением</p><h1>Войдите в HotelX</h1><p class="muted" style="line-height:1.6">Безопасная идентификация выполняется через ваш аккаунт ChatGPT. Пароли не хранятся в приложении.</p><a class="btn btn-primary" style="width:100%;margin-top:20px" href="/signin-with-chatgpt?return_to=' + (state.path.startsWith('/hotel/') ? encodeURIComponent(state.path) : '/app/explore') + '" target="_top">Продолжить с ChatGPT ' + icon('arrow') + '</a><button class="btn" style="width:100%;margin-top:10px" data-route="/">Вернуться на главную</button><div class="ai-card" style="margin-top:22px"><div class="row"><span style="color:var(--ai)">' + icon('shield') + '</span><div><strong>Роли проверяются на сервере</strong><div class="text-xs muted" style="margin-top:3px">Frontend не может выдать права владельца или администратора.</div></div></div></div></div></section><aside class="auth-aside"><div class="auth-quote"><p class="eyebrow" style="color:#c9d2ff">HOTELX PLATFORM</p><h2>Один аккаунт. Личные и бизнес-контексты.</h2><p style="color:rgba(255,255,255,.72);line-height:1.7">После подтверждения отеля вы сможете переходить между поиском поездок и управлением бизнесом без подмены роли.</p></div></aside></div>';
 }
 
 function renderRegister(viewClass = '') {
@@ -789,6 +791,8 @@ function renderAdminSystem(kind) {
 
 function render() {
   const app = $('#app');
+  if (state.me && hxManagementPath(state.path)) { hxRender(); return; }
+  document.documentElement.lang = 'ru';
   const viewClass = state.me || state.error ? viewEnterClass() : '';
   if (!state.me) {
     if (state.error?.status === 401 || state.path === '/login') app.innerHTML = renderLogin(viewClass);
@@ -821,7 +825,7 @@ function render() {
     app.innerHTML = guestShell(content, viewClass);
   } else if (state.path.startsWith('/hotel/')) {
     let content = '';
-    if (!canHotelRoute(state.path)) content = permissionDeniedBlock();
+    if (hxProperty()?.hotelId !== 'aspan-city' || !canHotelRoute(state.path)) content = permissionDeniedBlock();
     else if (state.error) content = errorBlock();
     else if (state.loading && !state.dashboard) content = loadingBlock();
     else if (state.path === '/hotel/dashboard') content = renderDashboard();
@@ -1214,6 +1218,7 @@ async function init() {
   try {
     const me = await api('/api/me');
     state.me = me;
+    hxInit();
     restorePagePath();
     state.subscription = normalizeSubscription(loadLocal(deviceKey('demo-subscription:aspan-city'), null));
     if (state.subscription) state.billingCycle = state.subscription.cycle;
